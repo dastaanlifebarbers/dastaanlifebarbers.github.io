@@ -75,9 +75,9 @@ h1{margin:0;font-size:22px;font-weight:500}
 
 <script>
 (function(){
-  var TOPIC='dastaan-drinks-89hcm1gr8xvv';   // must match the drink menu
+  var DB='https://dastaan-drinks-default-rtdb.europe-west1.firebasedatabase.app';   // must match the drink menu
   var $=function(id){return document.getElementById(id);};
-  var orders={}, doneIds={}, audio=null, started=false, es=null;
+  var orders={}, doneIds={}, audio=null, started=false, es=null, retry=null, lastSeen=0;
   try{ doneIds=JSON.parse(localStorage.getItem('dastaan-done')||'{}'); }catch(e){}
 
   function saveDone(){ try{ localStorage.setItem('dastaan-done',JSON.stringify(doneIds)); }catch(e){} }
@@ -122,25 +122,45 @@ h1{margin:0;font-size:22px;font-weight:500}
     document.title=(nOpen?'('+nOpen+') ':'')+'Drink orders · Reception';
   }
 
+  function add(id,o){
+    if(!o || !o.time || orders[id]) return;
+    var t=o.time/1000, age=Date.now()/1000-t;
+    if(age>12*3600) return;                       // only show the last 12 hours
+    var m=orders[id]={id:id, title:String(o.room||''), message:String(o.text||''), time:t};
+    if(age<60 && started){
+      chime();
+      if('Notification' in window && Notification.permission==='granted'){
+        var l=m.message.split('\n');
+        try{ new Notification((m.title||'New order')+' \u00b7 '+l[0], {body:l.slice(1).join(' \u00b7 '), tag:id}); }catch(e){}
+      }
+    }
+  }
+  function again(text){
+    status('down',text); if(es) es.close();
+    clearTimeout(retry); retry=setTimeout(connect,4000);
+  }
   function connect(){
     if(es) es.close();
-    status('', 'Connecting…');
-    es=new EventSource('https://ntfy.sh/'+TOPIC+'/sse?since=12h');
-    es.onopen=function(){ status('live','Live · waiting for orders'); };
-    es.onerror=function(){ status('down','Connection lost · retrying…'); };
-    es.onmessage=function(ev){
+    clearTimeout(retry); lastSeen=Date.now();
+    status('', 'Connecting\u2026');
+    es=new EventSource(DB+'/orders.json?orderBy=%22%24key%22&limitToLast=200');
+    function data(ev){
+      lastSeen=Date.now();
       var m; try{ m=JSON.parse(ev.data); }catch(e){ return; }
-      if(m.event!=='message' || orders[m.id]) return;
-      orders[m.id]=m; render();
-      var fresh=(Date.now()/1000 - m.time) < 60;
-      if(fresh && started){
-        chime();
-        if('Notification' in window && Notification.permission==='granted'){
-          try{ new Notification((m.title||'New order')+' · '+((m.message||'').split('\n')[0]), {body:(m.message||'').split('\n').slice(1).join(' · '), tag:m.id}); }catch(e){}
-        }
+      status('live','Live \u00b7 waiting for orders');
+      if(m && m.data){
+        if(m.path==='/') Object.keys(m.data).forEach(function(k){ add(k,m.data[k]); });
+        else add(m.path.slice(1),m.data);
+        render();
       }
-    };
+    }
+    es.addEventListener('put',data);
+    es.addEventListener('patch',data);
+    es.addEventListener('keep-alive',function(){ lastSeen=Date.now(); });
+    es.addEventListener('cancel',function(){ again('Not allowed \u00b7 check the database rules'); });
+    es.onerror=function(){ again('Connection lost \u00b7 retrying\u2026'); };
   }
+  setInterval(function(){ if(Date.now()-lastSeen>90000) connect(); },15000);   // reconnect if the line goes quiet
 
   $('start').addEventListener('click',function(){
     started=true; $('startBox').hidden=true;

@@ -130,7 +130,7 @@ footer{text-align:center;font-size:11px;letter-spacing:.2em;text-transform:upper
 <script>
 (function(){
   /* ===== Settings you can change ===== */
-  var TOPIC = 'dastaan-drinks-89hcm1gr8xvv';           // private order channel; reception.html must use the same one
+  var DB = 'https://dastaan-drinks-default-rtdb.europe-west1.firebasedatabase.app';   // order database; reception.html must use the same one
   var ROOM_COUNT = 8;                 // how many rooms to offer when no room is in the link
   var DRINKS = [
     {group:'hot',  name:'Espresso',        desc:'Single shot',              icon:'cup',   sugar:true},
@@ -207,21 +207,33 @@ footer{text-align:center;font-size:11px;letter-spacing:.2em;text-transform:upper
   var toastTimer;
   function toast(msg,err){ var t=$('toast'); t.textContent=msg; t.className='toast'+(err?' err':''); t.hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(function(){t.hidden=true;},err?6000:4000); }
 
+  // Ask the database, giving up after 8 seconds so a bad connection doesn't leave the guest waiting
+  function ask(url,opt){
+    var c=new AbortController(), t=setTimeout(function(){c.abort();},8000); opt.signal=c.signal; opt.cache='no-store';
+    return fetch(url,opt).then(function(r){
+      if(!r.ok){ var e=new Error('HTTP '+r.status); e.code=r.status; throw e; }
+      return r.json();
+    }).then(function(v){clearTimeout(t);return v;},function(e){clearTimeout(t);throw e;});
+  }
+  // Each order has its own id, so trying twice can never create two orders
+  function placeOrder(text){
+    var url=DB+'/orders/o'+Date.now()+'-'+Math.random().toString(36).slice(2,10)+'.json';
+    var body=JSON.stringify({room:('Room '+room).slice(0,20), text:text.slice(0,300), time:{'.sv':'timestamp'}});
+    function put(){ return ask(url,{method:'PUT',body:body}); }
+    // before showing an error, check whether the order actually arrived
+    function verify(e){ return ask(url,{}).then(function(v){ if(!v) throw e; },function(){ throw e; }); }
+    return put().catch(function(e){
+      return (e.code && e.code<500) ? verify(e) : put().catch(verify);
+    });
+  }
+
   $('send').addEventListener('click',function(){
     if(!current) return;
     var btn=this; btn.disabled=true; btn.textContent='Sending…';
     var lines=[qty+' × '+current.name];
     if(current.sugar) lines.push(sugar);
     var note=$('note').value.trim(); if(note) lines.push('Note: '+note);
-    var title='Room '+room, text=lines.join('\n');
-    // First try the normal way; if the phone can't connect, try once more by a second route.
-    function check(r){ if(!r.ok){ var e=new Error('HTTP '+r.status); e.code=r.status; throw e; } }
-    fetch('https://ntfy.sh/',{method:'POST',body:JSON.stringify({
-      topic:TOPIC, title:title, message:text, tags:['coffee'], priority:4
-    })}).then(check).catch(function(e){
-      if(e.code && e.code<500) throw e;
-      return fetch('https://ntfy.sh/'+TOPIC+'/publish?title='+encodeURIComponent(title)+'&message='+encodeURIComponent(text)+'&tags=coffee&priority=4',{cache:'no-store'}).then(check);
-    }).then(function(){
+    placeOrder(lines.join('\n')).then(function(){
       closeOrder(); toast('Sent. Your '+current.name.toLowerCase()+' is on its way to Room '+room+'.');
     }).catch(function(e){
       toast('That didn\u2019t go through. Please tap Send again, or ask your barber. (Code: '+(e.code||'no connection')+')',true);
